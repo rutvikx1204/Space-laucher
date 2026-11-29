@@ -1,0 +1,909 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create project files
+        run: |
+          mkdir -p app/src/main/java/com/space/launcher
+          cat > settings.gradle.kts <<'SPACE_EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "SpaceLauncher"
+          include(":app")
+
+          SPACE_EOF
+          cat > build.gradle.kts <<'SPACE_EOF'
+          plugins {
+              id("com.android.application") version "8.2.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+
+          SPACE_EOF
+          cat > gradle.properties <<'SPACE_EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          kotlin.code.style=official
+
+          SPACE_EOF
+          cat > app/build.gradle.kts <<'SPACE_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.space.launcher"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.space.launcher"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          SPACE_EOF
+          cat > app/src/main/AndroidManifest.xml <<'SPACE_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:allowBackup="true"
+                  android:label="Space Launcher"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:stateNotNeeded="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+
+          SPACE_EOF
+          cat > app/src/main/java/com/space/launcher/MainActivity.kt <<'SPACE_EOF'
+          package com.space.launcher
+
+          import android.app.Activity
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.LinearGradient
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.RadialGradient
+          import android.graphics.RectF
+          import android.graphics.Shader
+          import android.graphics.Typeface
+          import android.graphics.drawable.Drawable
+          import android.hardware.Sensor
+          import android.hardware.SensorEvent
+          import android.hardware.SensorEventListener
+          import android.hardware.SensorManager
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.HapticFeedbackConstants
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewConfiguration
+          import java.util.Random
+          import java.util.concurrent.ConcurrentHashMap
+          import kotlin.math.abs
+          import kotlin.math.cos
+          import kotlin.math.exp
+          import kotlin.math.hypot
+          import kotlin.math.ln
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.pow
+          import kotlin.math.roundToInt
+          import kotlin.math.sin
+          import kotlin.math.sqrt
+
+          class AppItem(val cn: ComponentName, val label: String, var x: Float, var y: Float, val icon: Bitmap?) {
+              var lbl: String? = null
+              val key: String get() = cn.flattenToShortString()
+          }
+
+          class Cam(val x: Float, val y: Float, val z: Float)
+          class Tween(val f: Cam, val t: Cam, val t0: Long, val ms: Long)
+
+          class MainActivity : Activity(), SensorEventListener {
+              private lateinit var v: LauncherView
+              private lateinit var sm: SensorManager
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  window.statusBarColor = Color.TRANSPARENT
+                  window.navigationBarColor = Color.TRANSPARENT
+                  window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                      View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                  sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+                  v = LauncherView(this)
+                  setContentView(v)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
+                      sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+                  }
+                  v.reloadApps()
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  sm.unregisterListener(this)
+              }
+
+              override fun onSensorChanged(event: SensorEvent?) {
+                  if (event != null) v.onRotation(event.values)
+              }
+
+              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+              override fun onNewIntent(intent: Intent?) {
+                  super.onNewIntent(intent)
+                  if (intent?.action == Intent.ACTION_MAIN) v.goHome()
+              }
+
+              @Suppress("OVERRIDE_DEPRECATION")
+              override fun onBackPressed() {
+                  v.goHome()
+              }
+          }
+
+          class LauncherView(private val ctx: Context) : View(ctx) {
+              private val dp = ctx.resources.displayMetrics.density
+              private val prefs = ctx.getSharedPreferences("space", Context.MODE_PRIVATE)
+              private val hnd = Handler(Looper.getMainLooper())
+              private val apps = ArrayList<AppItem>()
+              private val iconCache = ConcurrentHashMap<String, Bitmap>()
+              private val S = 190f
+              private val startMs = System.nanoTime() / 1_000_000L
+              private var lastMs = startMs
+              private var camX = 0f
+              private var camY = 0f
+              private var camZ = 0.3f
+              private var tw: Tween? = null
+              private var intro = false
+              private var topInset = 28f * dp
+              private var botInset = 16f * dp
+
+              // ---- themes: 0 FIRE, 1 ICE, 2 SPACE ----
+              private var theme = prefs.getInt("theme", 1)
+              private val cols = arrayOf(
+                  arrayOf("#E8A23A", "#9A6A2A", "#050304", "#241008"),
+                  arrayOf("#8FD0FF", "#5F93B5", "#03060D", "#0B2038"),
+                  arrayOf("#B79CFF", "#6A58A8", "#02010A", "#160B33")
+              )
+              private fun rgbf(s: String): FloatArray {
+                  val c = Color.parseColor(s)
+                  return floatArrayOf(Color.red(c).toFloat(), Color.green(c).toFloat(), Color.blue(c).toFloat())
+              }
+              private val tgtRGB = Array(3) { th -> Array(4) { k -> rgbf(cols[th][k]) } }
+              private val cur = Array(4) { k -> rgbf(cols[theme][k]) }
+              private val wt = FloatArray(3).also { it[theme] = 1f }
+              private fun col(k: Int): Int = Color.rgb(
+                  cur[k][0].toInt().coerceIn(0, 255), cur[k][1].toInt().coerceIn(0, 255), cur[k][2].toInt().coerceIn(0, 255)
+              )
+
+              // ---- paints ----
+              private val pFill = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val pStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+              private val pLabel = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.SERIF }
+              private val pHole = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  textAlign = Paint.Align.CENTER
+                  typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+              }
+              private val pBmp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+              private val rect = RectF()
+              private val path = Path()
+              private val tileShader = LinearGradient(
+                  0f, -S / 2, 0f, S / 2, Color.parseColor("#232731"), Color.parseColor("#0B0D12"), Shader.TileMode.CLAMP
+              )
+              private val glowShader = RadialGradient(
+                  0f, 0f, 420f,
+                  intArrayOf(Color.argb(71, 255, 225, 238), Color.argb(71, 255, 225, 238), Color.argb(0, 255, 225, 238)),
+                  floatArrayOf(0f, 0.14f, 1f), Shader.TileMode.CLAMP
+              )
+              private val ringShader = RadialGradient(
+                  0f, 0f, 150f,
+                  intArrayOf(Color.argb(0, 255, 240, 248), Color.argb(242, 255, 240, 248), Color.argb(89, 255, 200, 225), Color.argb(0, 255, 200, 225)),
+                  floatArrayOf(0f, 0.65f, 0.76f, 1f), Shader.TileMode.CLAMP
+              )
+              private var neb: Array<RadialGradient>? = null
+
+              // ---- particles ----
+              private val rnd = Random(5)
+              private val PN = 90
+              private val partX = FloatArray(PN) { rnd.nextFloat() }
+              private val partY = FloatArray(PN) { rnd.nextFloat() }
+              private val partS = FloatArray(PN) { 1f + rnd.nextFloat() * 3.2f }
+              private val partV = FloatArray(PN) { 0.4f + rnd.nextFloat() * 1.2f }
+              private val partP = FloatArray(PN) { rnd.nextFloat() * 6.28f }
+              private val partA = FloatArray(PN) { 0.3f + rnd.nextFloat() * 0.6f }
+              private val SN = 170
+              private val starX = FloatArray(SN) { rnd.nextFloat() }
+              private val starY = FloatArray(SN) { rnd.nextFloat() }
+              private val starS = FloatArray(SN) { 0.6f + rnd.nextFloat() * 1.8f }
+              private val starD = FloatArray(SN) { 0.15f + rnd.nextFloat() * 0.85f }
+              private val starP = FloatArray(SN) { rnd.nextFloat() * 6.28f }
+              private val DN = 320
+              private val dR = FloatArray(DN)
+              private val dT = FloatArray(DN)
+              private val dW = FloatArray(DN)
+              private val dS = FloatArray(DN)
+              private val dA = FloatArray(DN)
+
+              // ---- compass ----
+              private var heading = 0f
+              private var target = 0f
+              private var hasSensor = false
+              private val rm = FloatArray(9)
+              private val rm2 = FloatArray(9)
+              private val ori = FloatArray(3)
+              private val dirs = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+              // ---- touch state ----
+              private var mode = 0
+              private var downX = 0f
+              private var downY = 0f
+              private var lastX = 0f
+              private var lastY = 0f
+              private var moved = false
+              private var pressed: AppItem? = null
+              private var drag: AppItem? = null
+              private var offX = 0f
+              private var offY = 0f
+              private var pillDown = -1
+              private var pd = 0f
+              private var pmx = 0f
+              private var pmy = 0f
+              private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+              private val lp = Runnable {
+                  val p = pressed
+                  if (mode == 1 && !moved && p != null) startDrag(p)
+              }
+              private val pillR = Array(5) { RectF() }
+              private val pillT = arrayOf("FIRE", "ICE", "SPACE", "ZOOM OUT", "CENTER")
+
+              init {
+                  for (i in 0 until DN) {
+                      val r = 140f + rnd.nextFloat().pow(1.6f) * 200f
+                      dR[i] = r
+                      dT[i] = rnd.nextFloat() * 6.28f
+                      dW[i] = 1500f / r.pow(1.5f)
+                      dS[i] = 2f + rnd.nextFloat() * 5f
+                      dA[i] = 0.25f + rnd.nextFloat() * 0.7f
+                  }
+                  setOnApplyWindowInsetsListener { _, ins ->
+                      topInset = ins.systemWindowInsetTop.toFloat()
+                      botInset = ins.systemWindowInsetBottom.toFloat()
+                      ins
+                  }
+              }
+
+              // ================= apps =================
+              fun reloadApps() {
+                  Thread {
+                      val pm = ctx.packageManager
+                      val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                      val list = pm.queryIntentActivities(q, 0)
+                          .filter { it.activityInfo.packageName != ctx.packageName }
+                          .sortedBy { it.loadLabel(pm).toString().lowercase() }
+                      val items = ArrayList<AppItem>()
+                      for (ri in list) {
+                          val cn = ComponentName(ri.activityInfo.packageName, ri.activityInfo.name)
+                          val key = cn.flattenToShortString()
+                          var bmp = iconCache[key]
+                          if (bmp == null) {
+                              try {
+                                  bmp = toBmp(ri.loadIcon(pm))
+                                  iconCache[key] = bmp
+                              } catch (e: Exception) {
+                              }
+                          }
+                          val saved = prefs.getString("p_$key", null)
+                          var xy: FloatArray? = null
+                          if (saved != null) {
+                              try {
+                                  val s = saved.split(",")
+                                  xy = floatArrayOf(s[0].toFloat(), s[1].toFloat())
+                              } catch (e: Exception) {
+                              }
+                          }
+                          if (xy == null) {
+                              val n = prefs.getInt("slots", 0)
+                              val r = 560f + 210f * sqrt(n.toFloat())
+                              val ang = n * 2.3999632f
+                              xy = floatArrayOf(r * cos(ang), r * sin(ang))
+                              prefs.edit().putInt("slots", n + 1).putString("p_$key", "${xy[0]},${xy[1]}").apply()
+                          }
+                          items.add(AppItem(cn, ri.loadLabel(pm).toString(), xy[0], xy[1], bmp))
+                      }
+                      post {
+                          apps.clear()
+                          apps.addAll(items)
+                          maybeIntro()
+                      }
+                  }.start()
+              }
+
+              private fun toBmp(d: Drawable): Bitmap {
+                  val s = 144
+                  val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+                  d.setBounds(0, 0, s, s)
+                  d.draw(Canvas(b))
+                  return b
+              }
+
+              private fun launch(a: AppItem) {
+                  val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(a.cn)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                  try {
+                      ctx.startActivity(i)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              // ================= camera =================
+              private fun nowMs() = System.nanoTime() / 1_000_000L
+              private fun wx(sx: Float) = (sx - width / 2f) / camZ + camX
+              private fun wy(sy: Float) = (sy - height / 2f) / camZ + camY
+
+              private fun fitAll(): Cam {
+                  var x0 = -420f
+                  var x1 = 420f
+                  var y0 = -420f
+                  var y1 = 420f
+                  for (a in apps) {
+                      x0 = min(x0, a.x - S); x1 = max(x1, a.x + S)
+                      y0 = min(y0, a.y - S); y1 = max(y1, a.y + S + 60f)
+                  }
+                  val z = min(width / (x1 - x0), height / (y1 - y0)) * 0.95f
+                  return Cam((x0 + x1) / 2f, (y0 + y1) / 2f, z)
+              }
+
+              private fun homeCam() = Cam(0f, 40f, min(width, height) / 1300f)
+
+              private fun go(t: Cam, ms: Long) {
+                  tw = Tween(Cam(camX, camY, camZ), t, nowMs(), ms)
+              }
+
+              fun goHome() = go(homeCam(), 1400L)
+
+              private fun maybeIntro() {
+                  if (intro || width == 0 || apps.isEmpty()) return
+                  intro = true
+                  val f = fitAll()
+                  camX = f.x; camY = f.y; camZ = f.z
+                  go(homeCam(), 2600L)
+              }
+
+              private fun zoomAt(sx: Float, sy: Float, f: Float) {
+                  val x = wx(sx)
+                  val y = wy(sy)
+                  camZ = (camZ * f).coerceIn(min(fitAll().z * 0.8f, 0.05f), 3f)
+                  camX = x - (sx - width / 2f) / camZ
+                  camY = y - (sy - height / 2f) / camZ
+              }
+
+              override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+                  val r = max(w, h) * 0.75f
+                  val nc = intArrayOf(Color.argb(140, 120, 60, 210), Color.argb(128, 40, 100, 220), Color.argb(100, 210, 60, 150))
+                  neb = Array(3) { RadialGradient(0f, 0f, r, nc[it], nc[it] and 0x00FFFFFF, Shader.TileMode.CLAMP) }
+                  maybeIntro()
+              }
+
+              fun onRotation(vals: FloatArray) {
+                  SensorManager.getRotationMatrixFromVector(rm, vals)
+                  if (abs(rm[8]) > 0.7f) {
+                      SensorManager.getOrientation(rm, ori)
+                  } else {
+                      SensorManager.remapCoordinateSystem(rm, SensorManager.AXIS_X, SensorManager.AXIS_Z, rm2)
+                      SensorManager.getOrientation(rm2, ori)
+                  }
+                  val az = Math.toDegrees(ori[0].toDouble())
+                  target = ((az + 360.0) % 360.0).toFloat()
+                  hasSensor = true
+              }
+
+              // ================= animation step =================
+              private fun stepAnim(now: Long, dt: Float) {
+                  val k = min(1f, dt * 6f)
+                  for (j in 0..3) for (q in 0..2) cur[j][q] += (tgtRGB[theme][j][q] - cur[j][q]) * k
+                  for (i in 0..2) wt[i] += ((if (i == theme) 1f else 0f) - wt[i]) * k
+                  val d = ((target - heading + 540f) % 360f) - 180f
+                  heading = (heading + d * min(1f, dt * 9f) + 360f) % 360f
+
+                  tw?.let {
+                      val p = ((now - it.t0).toFloat() / it.ms).coerceIn(0f, 1f)
+                      val e = if (p < 0.5f) 4f * p * p * p else 1f - (-2f * p + 2f).pow(3f) / 2f
+                      camX = it.f.x + (it.t.x - it.f.x) * e
+                      camY = it.f.y + (it.t.y - it.f.y) * e
+                      camZ = exp(ln(it.f.z) + (ln(it.t.z) - ln(it.f.z)) * e)
+                      if (p >= 1f) tw = null
+                  }
+
+                  val dg = drag
+                  if (mode == 2 && dg != null) {
+                      val m = 70f * dp
+                      var vx = 0f
+                      var vy = 0f
+                      if (lastX < m) vx = -1f else if (lastX > width - m) vx = 1f
+                      if (lastY < topInset + m) vy = -1f else if (lastY > height - m) vy = 1f
+                      if (vx != 0f || vy != 0f) {
+                          val sp = 700f * dt / camZ
+                          camX += vx * sp
+                          camY += vy * sp
+                          dg.x = wx(lastX) + offX
+                          dg.y = wy(lastY) + offY
+                      }
+                  }
+              }
+
+              // ================= drawing =================
+              override fun onDraw(c: Canvas) {
+                  val now = nowMs()
+                  val dt = min(0.05f, (now - lastMs) / 1000f)
+                  lastMs = now
+                  stepAnim(now, dt)
+                  val t = (now - startMs).toFloat()
+                  drawBg(c, t)
+                  c.save()
+                  c.translate(width / 2f, height / 2f)
+                  c.scale(camZ, camZ)
+                  c.translate(-camX, -camY)
+                  drawHole(c, t)
+                  drawApps(c, t)
+                  c.restore()
+                  drawUi(c)
+                  postInvalidateOnAnimation()
+              }
+
+              private fun fmod(a: Float, b: Float): Float {
+                  val r = a % b
+                  return if (r < 0f) r + b else r
+              }
+
+              private fun drawBg(c: Canvas, t: Float) {
+                  val W = width.toFloat()
+                  val H = height.toFloat()
+                  pFill.shader = LinearGradient(0f, 0f, 0f, H, col(2), col(3), Shader.TileMode.CLAMP)
+                  c.drawRect(0f, 0f, W, H, pFill)
+                  pFill.shader = null
+                  for (i in 0 until PN) {
+                      val x = fmod(partX[i] * W + sin(t / 1600f + partP[i]) * 14f, W)
+                      if (wt[1] > 0.01f) {
+                          pFill.color = Color.argb((partA[i] * wt[1] * 255f).toInt().coerceIn(0, 255), 223, 240, 255)
+                          c.drawCircle(x, fmod(partY[i] * H + t * partV[i] * 0.02f, H), partS[i] * dp * 0.8f, pFill)
+                      }
+                      if (wt[0] > 0.01f) {
+                          val a = (partA[i] * wt[0] * (0.6f + 0.4f * sin(t / 300f + partP[i])) * 255f).toInt().coerceIn(0, 255)
+                          pFill.color = if (partS[i] > 2.4f) Color.argb(a, 240, 165, 60) else Color.argb(a, 255, 90, 42)
+                          c.drawCircle(x, H - fmod((1f - partY[i]) * H + t * partV[i] * 0.035f, H), partS[i] * dp * 0.8f, pFill)
+                      }
+                  }
+                  if (wt[2] > 0.01f) drawSpace(c, t, W, H)
+              }
+
+              private fun drawSpace(c: Canvas, t: Float, W: Float, H: Float) {
+                  val w = wt[2]
+                  val nb = neb ?: return
+                  val fx = floatArrayOf(0.25f, 0.8f, 0.35f)
+                  val fy = floatArrayOf(0.2f, 0.45f, 0.82f)
+                  for (i in 0..2) {
+                      val cx = fx[i] * W + sin(t / 9000f + i * 2f) * 30f - camX * camZ * 0.03f
+                      val cy = fy[i] * H + cos(t / 11000f + i) * 30f - camY * camZ * 0.03f
+                      pFill.shader = nb[i]
+                      pFill.alpha = (w * 255f).toInt().coerceIn(0, 255)
+                      c.save()
+                      c.translate(cx, cy)
+                      c.drawCircle(0f, 0f, max(W, H) * 0.75f, pFill)
+                      c.restore()
+                  }
+                  pFill.shader = null
+                  for (i in 0 until SN) {
+                      val px = fmod(starX[i] * W - camX * camZ * starD[i] * 0.25f, W)
+                      val py = fmod(starY[i] * H - camY * camZ * starD[i] * 0.25f, H)
+                      val a = w * (0.3f + 0.7f * (0.5f + 0.5f * sin(t / 600f + starP[i])))
+                      pFill.color = Color.argb((a * 255f).toInt().coerceIn(0, 255), 255, 255, 255)
+                      c.drawCircle(px, py, starS[i] * (0.6f + starD[i] * 0.8f) * dp * 0.8f, pFill)
+                  }
+                  val k = (t / 4500f).toInt()
+                  val ph = (t % 4500f) / 4500f
+                  if (ph < 0.14f) {
+                      val u = ph / 0.14f
+                      val x = ((k * 7919) % 100) / 100f * W * 0.8f + W * 0.2f - u * W * 0.35f
+                      val y = ((k * 104729) % 60) / 100f * H * 0.5f + u * H * 0.2f
+                      val tx = x + 72f * dp
+                      val ty = y - 41f * dp
+                      pStroke.shader = LinearGradient(
+                          x, y, tx, ty, Color.argb((w * (1f - u) * 255f).toInt().coerceIn(0, 255), 255, 255, 255),
+                          Color.TRANSPARENT, Shader.TileMode.CLAMP
+                      )
+                      pStroke.strokeWidth = 2.5f * dp
+                      c.drawLine(x, y, tx, ty, pStroke)
+                      pStroke.shader = null
+                  }
+              }
+
+              private fun disk(c: Canvas, t: Float, front: Boolean) {
+                  c.save()
+                  c.rotate(-11.5f)
+                  for (i in 0 until DN) {
+                      val th = dT[i] + t / 1000f * dW[i] * 3.1416f
+                      val sn = sin(th)
+                      if ((sn > 0f) != front) continue
+                      val r = dR[i]
+                      val th2 = th - 0.1f * (1f + 120f / r)
+                      pStroke.color = Color.argb((dA[i] * 255f).toInt(), 255, 236, 246)
+                      pStroke.strokeWidth = dS[i]
+                      c.drawLine(r * cos(th2), r * sin(th2) * 0.3f, r * cos(th), r * sn * 0.3f, pStroke)
+                  }
+                  c.restore()
+              }
+
+              private fun drawHole(c: Canvas, t: Float) {
+                  val sx = (0f - camX) * camZ + width / 2f
+                  val sy = (0f - camY) * camZ + height / 2f
+                  val rr = 460f * camZ
+                  if (sx < -rr || sx > width + rr || sy < -rr || sy > height + rr) return
+                  pFill.shader = glowShader
+                  c.drawCircle(0f, 0f, 420f, pFill)
+                  pFill.shader = null
+                  disk(c, t, false)
+                  pFill.shader = ringShader
+                  c.drawCircle(0f, 0f, 150f, pFill)
+                  pFill.shader = null
+                  pFill.color = Color.BLACK
+                  c.drawCircle(0f, 0f, 100f, pFill)
+                  pStroke.color = Color.argb(204, 255, 240, 248)
+                  val rs = floatArrayOf(118f, 130f, 145f)
+                  val ws = floatArrayOf(5f, 3f, 2f)
+                  for (i in 0..2) {
+                      pStroke.strokeWidth = ws[i]
+                      rect.set(-rs[i], -rs[i], rs[i], rs[i])
+                      c.drawArc(rect, 192f, 156f, false, pStroke)
+                  }
+                  disk(c, t, true)
+
+                  // compass dial
+                  c.save()
+                  c.rotate(-heading)
+                  pStroke.color = Color.argb(217, 255, 240, 248)
+                  pStroke.strokeWidth = 3f
+                  c.drawCircle(0f, 0f, 190f, pStroke)
+                  for (i in 0 until 36) {
+                      c.save()
+                      c.rotate(i * 10f)
+                      val len = if (i % 9 == 0) 26f else if (i % 3 == 0) 16f else 9f
+                      pStroke.strokeWidth = if (i % 9 == 0) 5f else 3f
+                      c.drawLine(0f, -190f, 0f, -190f - len, pStroke)
+                      c.restore()
+                  }
+                  pHole.textSize = 40f
+                  val letters = arrayOf("N", "E", "S", "W")
+                  for (j in 0..3) {
+                      c.save()
+                      c.rotate(j * 90f)
+                      pHole.color = if (j == 0) Color.rgb(255, 107, 125) else Color.rgb(255, 240, 246)
+                      c.drawText(letters[j], 0f, -224f, pHole)
+                      c.restore()
+                  }
+                  c.restore()
+                  path.reset()
+                  path.moveTo(0f, -262f); path.lineTo(-14f, -286f); path.lineTo(14f, -286f); path.close()
+                  pFill.color = Color.rgb(255, 233, 242)
+                  c.drawPath(path, pFill)
+                  pHole.color = Color.rgb(255, 240, 246)
+                  if (hasSensor) {
+                      pHole.textSize = 54f
+                      c.drawText(dirs[(heading / 45f).roundToInt() % 8] + " " + heading.roundToInt() + "\u00B0", 0f, 310f, pHole)
+                  } else {
+                      pHole.textSize = 34f
+                      c.drawText("NO COMPASS SENSOR", 0f, 310f, pHole)
+                  }
+              }
+
+              private fun drawApps(c: Canvas, t: Float) {
+                  val W = width.toFloat()
+                  val H = height.toFloat()
+                  val acc = col(0)
+                  val bd = col(1)
+                  val m = S * camZ
+                  for ((i, a) in apps.withIndex()) {
+                      if (a === drag) continue
+                      val y = a.y + sin(t / 1500f + i * 1.7f) * 6f
+                      val sx = (a.x - camX) * camZ + W / 2f
+                      val sy = (y - camY) * camZ + H / 2f
+                      if (sx < -m || sx > W + m || sy < -m || sy > H + m) continue
+                      drawTile(c, a, a.x, y, 1f, acc, bd)
+                  }
+                  drag?.let { drawTile(c, it, it.x, it.y, 1.18f, acc, bd) }
+              }
+
+              private fun drawTile(c: Canvas, a: AppItem, x: Float, y: Float, sc: Float, acc: Int, bd: Int) {
+                  c.save()
+                  c.translate(x, y)
+                  c.scale(sc, sc)
+                  rect.set(-S / 2, -S / 2, S / 2, S / 2)
+                  pFill.shader = tileShader
+                  pFill.setShadowLayer(max(3f, S * camZ * sc * 0.14f), 0f, 0f, Color.argb(150, Color.red(acc), Color.green(acc), Color.blue(acc)))
+                  c.drawRoundRect(rect, S * 0.27f, S * 0.27f, pFill)
+                  pFill.clearShadowLayer()
+                  pFill.shader = null
+                  pStroke.color = bd
+                  pStroke.strokeWidth = 4f
+                  c.drawRoundRect(rect, S * 0.27f, S * 0.27f, pStroke)
+                  val ic = a.icon
+                  if (ic != null) {
+                      rect.set(-S * 0.33f, -S * 0.33f, S * 0.33f, S * 0.33f)
+                      c.drawBitmap(ic, null, rect, pBmp)
+                  }
+                  if (camZ * sc > 0.2f) {
+                      pLabel.textSize = 32f
+                      pLabel.letterSpacing = 0.08f
+                      pLabel.color = Color.rgb(233, 230, 220)
+                      var s = a.lbl
+                      if (s == null) {
+                          val u = a.label.uppercase()
+                          val n = pLabel.breakText(u, true, S * 1.55f, null)
+                          s = if (n < u.length) u.substring(0, max(1, n - 1)) + "\u2026" else u
+                          a.lbl = s
+                      }
+                      c.drawText(s, 0f, S / 2 + 46f, pLabel)
+                  }
+                  c.restore()
+              }
+
+              private fun layoutPills() {
+                  pLabel.textSize = 14f * dp
+                  pLabel.letterSpacing = 0.12f
+                  val ph = 36f * dp
+                  val gap = 8f * dp
+                  val padX = 16f * dp
+                  fun place(idx: IntArray, y: Float) {
+                      val ws = FloatArray(idx.size) { pLabel.measureText(pillT[idx[it]]) + 2f * padX }
+                      var x = (width - ws.sum() - gap * (idx.size - 1)) / 2f
+                      for (k in idx.indices) {
+                          pillR[idx[k]].set(x, y, x + ws[k], y + ph)
+                          x += ws[k] + gap
+                      }
+                  }
+                  place(intArrayOf(0, 1, 2), topInset + 12f * dp)
+                  place(intArrayOf(3, 4), height - botInset - 14f * dp - ph)
+              }
+
+              private fun drawUi(c: Canvas) {
+                  layoutPills()
+                  val acc = col(0)
+                  val bd = col(1)
+                  for (i in 0..4) {
+                      val r = pillR[i]
+                      val sel = i == theme
+                      pFill.color = if (sel) acc else Color.argb(150, 10, 13, 20)
+                      c.drawRoundRect(r, r.height() / 2f, r.height() / 2f, pFill)
+                      pStroke.color = if (sel) acc else bd
+                      pStroke.strokeWidth = 1.5f * dp
+                      c.drawRoundRect(r, r.height() / 2f, r.height() / 2f, pStroke)
+                      pLabel.color = if (sel) Color.rgb(10, 13, 20) else Color.rgb(234, 240, 247)
+                      c.drawText(pillT[i], r.centerX(), r.centerY() + pLabel.textSize * 0.35f, pLabel)
+                  }
+              }
+
+              // ================= touch =================
+              private fun hitApp(sx: Float, sy: Float): AppItem? {
+                  val x = wx(sx)
+                  val y = wy(sy)
+                  for (i in apps.indices.reversed()) {
+                      val a = apps[i]
+                      if (abs(x - a.x) < S / 2 && abs(y - a.y) < S / 2 + 30f) return a
+                  }
+                  return null
+              }
+
+              private fun pillAt(x: Float, y: Float): Int {
+                  for (i in 0..4) if (pillR[i].contains(x, y)) return i
+                  return -1
+              }
+
+              private fun doPill(i: Int) {
+                  when (i) {
+                      0, 1, 2 -> {
+                          theme = i
+                          prefs.edit().putInt("theme", i).apply()
+                      }
+                      3 -> go(fitAll(), 1200L)
+                      4 -> goHome()
+                  }
+              }
+
+              private fun startDrag(a: AppItem) {
+                  mode = 2
+                  drag = a
+                  offX = a.x - wx(lastX)
+                  offY = a.y - wy(lastY)
+                  performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+              }
+
+              private fun dropDrag() {
+                  drag?.let { prefs.edit().putString("p_" + it.key, "${it.x},${it.y}").apply() }
+                  drag = null
+              }
+
+              private fun dist(e: MotionEvent) = hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
+
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  when (e.actionMasked) {
+                      MotionEvent.ACTION_DOWN -> {
+                          tw = null
+                          downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
+                          moved = false
+                          pillDown = pillAt(e.x, e.y)
+                          if (pillDown >= 0) {
+                              mode = 4
+                          } else {
+                              pressed = hitApp(e.x, e.y)
+                              mode = 1
+                              if (pressed != null) hnd.postDelayed(lp, 420L)
+                          }
+                      }
+                      MotionEvent.ACTION_POINTER_DOWN -> {
+                          hnd.removeCallbacks(lp)
+                          if (mode == 2) dropDrag()
+                          if (e.pointerCount >= 2) {
+                              mode = 3
+                              moved = true
+                              pressed = null
+                              pd = dist(e)
+                              pmx = (e.getX(0) + e.getX(1)) / 2f
+                              pmy = (e.getY(0) + e.getY(1)) / 2f
+                          }
+                      }
+                      MotionEvent.ACTION_MOVE -> {
+                          if (mode == 1) {
+                              val dx = e.x - lastX
+                              val dy = e.y - lastY
+                              if (!moved && hypot(e.x - downX, e.y - downY) > slop) {
+                                  moved = true
+                                  hnd.removeCallbacks(lp)
+                                  pressed = null
+                              }
+                              if (moved) {
+                                  camX -= dx / camZ
+                                  camY -= dy / camZ
+                              }
+                              lastX = e.x; lastY = e.y
+                          } else if (mode == 2) {
+                              lastX = e.x; lastY = e.y
+                              val dg = drag
+                              if (dg != null) {
+                                  dg.x = wx(e.x) + offX
+                                  dg.y = wy(e.y) + offY
+                              }
+                          } else if (mode == 3 && e.pointerCount >= 2) {
+                              val d = dist(e)
+                              val mx = (e.getX(0) + e.getX(1)) / 2f
+                              val my = (e.getY(0) + e.getY(1)) / 2f
+                              camX -= (mx - pmx) / camZ
+                              camY -= (my - pmy) / camZ
+                              if (pd > 0f) zoomAt(mx, my, d / pd)
+                              pd = d; pmx = mx; pmy = my
+                          }
+                      }
+                      MotionEvent.ACTION_POINTER_UP -> {
+                          if (mode == 3 && e.pointerCount - 1 < 2) {
+                              mode = 1
+                              moved = true
+                              val idx = if (e.actionIndex == 0) 1 else 0
+                              lastX = e.getX(idx)
+                              lastY = e.getY(idx)
+                          }
+                      }
+                      MotionEvent.ACTION_UP -> {
+                          hnd.removeCallbacks(lp)
+                          if (mode == 1) {
+                              val p = pressed
+                              if (!moved && p != null) launch(p)
+                          } else if (mode == 2) {
+                              dropDrag()
+                          } else if (mode == 4) {
+                              if (pillAt(e.x, e.y) == pillDown) doPill(pillDown)
+                          }
+                          mode = 0
+                          pressed = null
+                          pillDown = -1
+                      }
+                      MotionEvent.ACTION_CANCEL -> {
+                          hnd.removeCallbacks(lp)
+                          if (mode == 2) dropDrag()
+                          mode = 0
+                          pressed = null
+                          pillDown = -1
+                      }
+                  }
+                  return true
+              }
+          }
+
+          SPACE_EOF
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.5
+
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpaceLauncher-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Space Launcher build ${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
